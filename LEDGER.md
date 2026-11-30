@@ -128,6 +128,14 @@ restore a trailer-born one. Mark it `SUPERSEDED` instead.
 <!-- newest first; ledger-sync.sh inserts directly below this marker -->
 <!-- ENTRIES_START -->
 
+## D-6c15baf · CLOSED · decision · - · 2026-11-30
+review findings on the capture nudge are fixed unless the failure needs a rare race or a session more than 2000 commits old — the cost of locking exceeds a duplicate line in a per-clone log
+→ commit 81438dc
+
+## F-803d37e · CLOSED · finding · - · 2026-11-30
+a resumed session kept its old audit, and uncountable messages left a live session looking ended
+→ commit 81438dc
+
 ## F-bb014eb · CLOSED · finding · - · 2026-11-26
 the capture report's audit skipped sessions with transcripts over 5 MB, the longest and most decision-heavy ones, because it shared the digest's size cap
 → commit 2240c58
