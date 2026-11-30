@@ -128,6 +128,10 @@ restore a trailer-born one. Mark it `SUPERSEDED` instead.
 <!-- newest first; ledger-sync.sh inserts directly below this marker -->
 <!-- ENTRIES_START -->
 
+## F-fcb25ef · CLOSED · finding · - · 2026-11-30
+the capture log rounded timestamps up, so a record committed just after a message could read as before the session began
+→ commit b3963a8
+
 ## D-6c15baf · CLOSED · decision · - · 2026-11-30
 review findings on the capture nudge are fixed unless the failure needs a rare race or a session more than 2000 commits old — the cost of locking exceeds a duplicate line in a per-clone log
 → commit 81438dc
