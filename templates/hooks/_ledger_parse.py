@@ -895,7 +895,7 @@ def cmd_check_msg(argv):
     root = argv[1] if len(argv) > 1 else os.getcwd()
     problems = check_msg(argv[0], root)
     if GATE_CAUGHT:            # counted at /ledger-tidy: re-litigation the gate stopped
-        now = round(datetime.datetime.now().timestamp(), 1)
+        now = _capture_stamp()
         _log_recall(root, [(now, '', '', 'gate-' + k, '', i) for k, i in dict.fromkeys(GATE_CAUGHT)])
     if problems:
         sys.stderr.write("\nliving-ledger: commit REJECTED — " + problems[0] + "\n")
@@ -1881,7 +1881,7 @@ def cmd_recall_hook(argv):
         return ''
     seen_path = _seen_path(root, session)
     named, shown, near = recall(parse_entries(ledger), prompt, _read_seen(seen_path), min_score, k)
-    now = round(datetime.datetime.now().timestamp(), 1)
+    now = _capture_stamp()
     tr = inp.get('transcript_path') or ''
     sid = re.sub(r'\s', '', session)
     rows = [(now, sid, tr, 'named', '', e['id']) for e in named]
@@ -2151,6 +2151,14 @@ CAPTURE_NUDGE = (
     "ask: offer at a natural pause, once, and never commit it without the user's yes.")
 
 
+def _capture_stamp(ts=None):
+    """A log timestamp: tenths of a second, floored, never rounded. Rounding 100.96 up to 101.0 would
+    put a message in a later second than the one it arrived in, and a record committed just after it
+    (git dates are whole seconds) would then look as if it came before the session began."""
+    ts = datetime.datetime.now().timestamp() if ts is None else ts
+    return int(ts * 10) / 10
+
+
 def _capture_rows(root, session):
     """This session's rows from the capture log, oldest first, as lists of 6 columns."""
     try:
@@ -2325,7 +2333,7 @@ def capture_audit(root, now=None, limit=None, max_bytes=5_000_000):
             continue
         like, accepted = decision_turns(turns)
         covered = capture_covered(root, min(s['first'], min(t[0] for t in turns)), s['last'] + CAPTURE_GRACE)
-        rows.append((round(now, 1), sid, s['transcript'], 'audit', 0,
+        rows.append((_capture_stamp(now), sid, s['transcript'], 'audit', 0,
                      f'human={like};accepted={accepted};covered={int(covered)}'))
     _append_log(capture_dir(root), rows)
     return len(rows)
@@ -2448,7 +2456,7 @@ def capture_digest_note(root):
     n = like + accepted
     if not n or covered or s['told']:
         return ''
-    if not _append_log(capture_dir(root), [(round(datetime.datetime.now().timestamp(), 1), sid,
+    if not _append_log(capture_dir(root), [(_capture_stamp(), sid,
                                              s['transcript'], 'told', 0, '')]):
         return ''                    # no marker saved, so every session start would say it again
     return f"Last session: {n} decision-like exchange{'' if n == 1 else 's'}, no record commit \u2014 ask whether to record them."
@@ -2479,7 +2487,7 @@ def cmd_capture_hook(argv):
     ledger = _ledger_path(root)
     if mode == 'off' or not isinstance(prompt, str) or not ledger or not os.path.exists(ledger):
         return ''
-    now = round(datetime.datetime.now().timestamp(), 1)
+    now = _capture_stamp()
     if not capture_countable(prompt):       # a slash command, a bare "a": not scored, but the session is alive
         _append_log(capture_dir(root), [(now, session, tr, 'seen', 0, f'words={len(prompt.split())}')])
         return ''

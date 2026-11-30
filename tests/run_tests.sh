@@ -1414,6 +1414,8 @@ elif name == 'append-result':
     assert ok is True, ok
     bad = tempfile.mkdtemp() + '/f'; open(bad, 'w').close()
     assert p._append_log(bad + '/ledger-capture', [(1.0, 's', '-', 'prompt', 0, 'x')]) is False
+elif name == 'stamp':
+    assert p._capture_stamp(100.96) == 100.9 and p._capture_stamp(100.04) == 100.0 and p._capture_stamp(7.5) == 7.5
 elif name == 'rotation-atomic':
     os.makedirs(d, exist_ok=True)
     line = '\t'.join(['1.0', 's', '-', 'prompt', '0', 'w' * 200]) + '\n'
@@ -1432,6 +1434,7 @@ check "capture review: an uncountable message still shows the session as active"
 check "capture review: uncountable messages advance the nudge gap"               "RV seen-gap"
 check "capture review: the audit limit counts only sessions it can read"         "RV limit-usable"
 check "capture review: an infinite or NaN setting falls back to the default"     "RV infinite-setting"
+check "capture review: a log timestamp never rounds up into the next second"  "RV stamp"
 check "capture review: a failed log write is reported, a good one is too"        "RV append-result"
 check "capture review: rotation keeps the newest half and leaves no temp file"   "RV rotation-atomic"
 # the hook: a log that cannot be written must not leave a nudge text behind; an approval is logged as activity
