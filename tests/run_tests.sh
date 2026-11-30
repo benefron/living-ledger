@@ -1107,8 +1107,11 @@ fi
 # ---------------------------------------------------------------------------
 echo "13l. the capture nudge: scoring, hook, audit, report"
 PYC() { PYTHONDONTWRITEBYTECODE=1 python3 -c "import sys; sys.path.insert(0,'$SKILL/templates/hooks'); import _ledger_parse as p; $1"; }
-check "capture: a direction + an open cue score 2+"   "PYC \"assert p.capture_score('should we use option a instead of b?')[0] >= 2\""
-check "capture: one decision cue counts double"        "PYC \"assert p.capture_score(\\\"ok let's go with the second one\\\")[0] >= 2\""
+check "capture: two direction cues score exactly 2"      "PYC \"assert p.capture_score('should we use option a instead of b?')[0] == 2\""
+check "capture: one direction cue scores 1"              "PYC \"assert p.capture_score('should we use the second one today')[0] == 1\""
+check "capture: one open cue scores 1"                   "PYC \"assert p.capture_score('i am not sure about this one yet')[0] == 1\""
+check "capture: one decision cue counts double"        "PYC \"assert p.capture_score('we decided on the second one today')[0] == 2\""
+check "capture: overlapping decision phrases each count" "PYC \"assert p.capture_score(\\\"ok let's go with the second one\\\")[0] >= 2\""
 check "capture: small talk scores 0"                   "PYC \"assert p.capture_score('ok that sounds good, please run it again now')[0] == 0\""
 check "capture: slash, pasted and short are not countable" "PYC \"assert not any(p.capture_countable(s) for s in ['/ledger-tidy should we', '<pasted_content>should we</pasted_content>', 'should we go'])\""
 check "capture: mode defaults to measure, unknown too" "PYC \"import tempfile,os; d=tempfile.mkdtemp(); os.makedirs(d+'/.claude'); open(d+'/.claude/ledger.conf','w').write('CAPTURE=bogus\\n'); assert p.capture_settings(d)[0]=='measure'\""
@@ -1129,7 +1132,7 @@ CH() {  # CH <session> <prompt> -> the hook's additionalContext ('' when silent)
 nrows() {  # nrows <kind> [session] -> how many log rows of that kind (and session)
   if [ -f "$LOG" ]; then awk -F'\t' -v k="$1" -v s="${2:-}" '$4==k && (s=="" || $2==s){n++} END{print n+0}' "$LOG"; else echo 0; fi
 }
-check "capture: settings.json registers the hook"  "python3 -c 'import json;d=json.load(open(\"$CP/.claude/settings.json\"));assert \"ledger-capture.sh\" in json.dumps(d[\"hooks\"][\"UserPromptSubmit\"])'"
+check "capture: settings.json registers the hook as a command"  "python3 -c 'import json;d=json.load(open(\"$CP/.claude/settings.json\"));assert any(h.get(\"type\")==\"command\" and \"ledger-capture.sh\" in h.get(\"command\",\"\") for g in d[\"hooks\"][\"UserPromptSubmit\"] for h in g[\"hooks\"])'"
 check "capture: the hook is committed executable"  "ghas '^100755' -C '$CP' ls-files -s .claude/hooks/ledger-capture.sh"
 # measure mode (the default): silent, logging
 OUT="$(CH s1 "$HIT")"
@@ -1166,7 +1169,7 @@ check "capture: no session id → logged under -, never nudged"     "[ -z \"\$OU
 T0=$SECONDS
 python3 -c 'import json; print(json.dumps({"session_id": "big", "prompt": "should we go with this " * 9000, "transcript_path": ""}))' \
   | ( cd "$CP" && "$CP/.claude/hooks/ledger-capture.sh" ) > "$WORK/big" 2>&1; BIGRC=$?
-check "capture: a 200 KB prompt is handled quietly and fast"      "[ \$BIGRC -eq 0 ] && [ \$((SECONDS - T0)) -le 2 ]"
+check "capture: a 200 KB prompt is handled quietly and fast"      "[ \$BIGRC -eq 0 ] && [ \$((SECONDS - T0)) -le 2 ] && ! grep -qi 'traceback' '$WORK/big'"
 echo '{{ not json' | ( cd "$CP" && "$CP/.claude/hooks/ledger-capture.sh" ) > "$WORK/bad" 2>&1; BADRC=$?
 check "capture: unparseable hook input is silent and exits 0"      "[ \$BADRC -eq 0 ] && [ ! -s '$WORK/bad' ]"
 check "capture: the hook writes nothing outside the git dir"      "[ \"\$(git -C '$CP' status --porcelain)\" = \"\$BASE_ST\" ]"
@@ -1293,7 +1296,7 @@ check "capture report: too little data → keep measuring, and says how much mor
 check "capture report: most sessions ended with nothing recorded → set CAPTURE=nudge" "PYR 2 2 '$CA' \"assert 'CAPTURE=nudge' in t and 'Decision: capture nudge on' in t, t\""
 check "capture report: every session had a record → leave it measuring"           "PYR 1 1 '$CL' \"assert 'leave it' in t.lower() and 'CAPTURE=nudge' not in t, t\""
 check "capture report: a decision-like message is quoted from the transcript"     "PYR 2 2 '$CA' \"assert 'go with option a instead of b for now' in t, t\""
-check "capture report: an accepted proposal is quoted with its reply"             "PYR 2 2 '$CA' \"assert 'Which way do you want to go' in t, t\""
+check "capture report: an accepted proposal is quoted with its reply"             "PYR 2 2 '$CA' \"assert 'Which way do you want to go' in t and chr(8594) + ' ' + chr(34) + 'a' + chr(34) in t, t\""
 check "capture report: the share of bare acceptances is stated"                    "PYR 2 2 '$CA' \"assert '50%' in t and 'bare' in t, t\""
 check "capture report: it says notes and thoughts cannot be seen"                  "PYR 2 2 '$CA' \"assert '/ledger-note' in t, t\""
 check "capture report: rows before the last CAPTURE= change are not counted"       "PYR 2 2 '$CF' \"assert '1 message counted' in t and '2 messages' not in t, t\""
@@ -1341,6 +1344,112 @@ CB="$(dg_repo capturebigreport 1701000000)"
 python3 -c 'import json,sys; l=json.dumps({"type":"user","timestamp":"2023-11-25T08:00:00Z","message":{"content":"x"}})+"\n"; sys.stdout.write(l*(6000000//len(l)+1))' >> "$WORK/trcapturebigreport.jsonl"
 python3 "$SKILL/templates/hooks/_ledger_parse.py" capture-stats "$CB" > "$WORK/cbig" 2>/dev/null
 check "capture report: the tidy reads a long session the digest would skip"      "[ \"\$(krows '$CB' audit)\" = 1 ]"
+
+# ---------------------------------------------------------------------------
+echo "13m. the capture nudge: review follow-ups (resumed sessions, activity, size caps, failed writes)"
+CR="$(newrepo capturereview)"; installed "$CR"
+printf 'CAPTURE=nudge\nCAPTURE_GAP=3\n' >> "$CR/.claude/ledger.conf"
+cat > "$WORK/rv.py" <<'PYEOF'
+import io, os, sys, tempfile
+sys.dont_write_bytecode = True
+sys.path.insert(0, sys.argv[1] + '/templates/hooks')
+import _ledger_parse as p
+root, name = sys.argv[2], sys.argv[3]
+d = p.capture_dir(root)
+def setlog(*rows):
+    os.makedirs(d, exist_ok=True)
+    with io.open(d + '/log.tsv', 'w', encoding='utf-8') as f:
+        for r in rows:
+            f.write('\t'.join(str(c) for c in r) + '\n')
+def tr(path, n=2):
+    import json
+    with open(path, 'w') as f:
+        for i in range(n):
+            f.write(json.dumps({"type": "user", "timestamp": "2023-11-14T22:13:%02dZ" % (20 + i), "message": {"content": "x"}}) + '\n')
+    return path
+
+if name == 'resumed':
+    setlog((100.0, 's', '-', 'prompt', 0, 'words=5'), (2000.0, 's', '-', 'audit', 0, 'human=1;accepted=0;covered=0'),
+           (2001.0, 's', '-', 'told', 0, ''), (9000.0, 's', '-', 'prompt', 0, 'words=5'))
+    s = p.capture_sessions(root)['s']
+    assert s['audit'] is None and s['told'] is False and s['last'] == 9000.0, s
+elif name == 'audited-stays':
+    setlog((100.0, 's', '-', 'prompt', 0, 'words=5'), (2000.0, 's', '-', 'audit', 0, 'human=1;accepted=0;covered=0'),
+           (2001.0, 's', '-', 'told', 0, ''))
+    s = p.capture_sessions(root)['s']
+    assert s['audit'] == (1, 0, False) and s['told'] is True, s
+elif name == 'sampler-size':
+    t = tr(tempfile.mkdtemp() + '/t.jsonl')
+    setlog((100.0, 's', t, 'prompt', 4, 'words=9'), (100.0, 's', t, 'hit', 4, 'go with'))
+    def boom(path): raise AssertionError('read an oversized transcript')
+    p._transcript_turns = boom; p.CAPTURE_TIDY_MAX_BYTES = 10
+    p.capture_report(root)
+elif name == 'seen-activity':
+    t = tr(tempfile.mkdtemp() + '/t.jsonl')
+    setlog((100.0, 's', t, 'seen', 0, 'words=1'))
+    s = p.capture_sessions(root)['s']
+    assert s['prompts'] == 0 and s['last'] == 100.0, s
+    assert p.capture_audit(root, now=100.0 + p.CAPTURE_GRACE + 5) == 1
+elif name == 'seen-gap':
+    setlog((100.0, 's', '-', 'nudge', 4, ''), (101.0, 's', '-', 'seen', 0, 'words=1'), (102.0, 's', '-', 'seen', 0, 'words=1'))
+    assert p._capture_nudge_due(root, 's', 3) is True
+    assert p._capture_nudge_due(root, 's', 4) is False
+elif name == 'limit-usable':
+    t = tr(tempfile.mkdtemp() + '/t.jsonl')
+    setlog((100.0, 'old', t, 'prompt', 0, 'words=5'), (200.0, 'new1', '/no/such', 'prompt', 0, 'words=5'),
+           (300.0, 'new2', '-', 'prompt', 0, 'words=5'))
+    assert p.capture_audit(root, now=100000.0, limit=1) == 1
+    assert p.capture_sessions(root)['old']['audit'] is not None
+elif name == 'infinite-setting':
+    for v in ('1e999', 'inf', 'nan', '-1e999'):
+        open(root + '/.claude/ledger.conf.tmp', 'w').close(); os.remove(root + '/.claude/ledger.conf.tmp')
+        orig = open(root + '/.claude/ledger.conf').read()
+        open(root + '/.claude/ledger.conf', 'a').write('\nCAPTURE_MIN=%s\n' % v)
+        try:
+            assert p.capture_settings(root)[1] == 2, v
+        finally:
+            open(root + '/.claude/ledger.conf', 'w').write(orig)
+elif name == 'append-result':
+    ok = p._append_log(d, [(1.0, 's', '-', 'prompt', 0, 'x')])
+    assert ok is True, ok
+    bad = tempfile.mkdtemp() + '/f'; open(bad, 'w').close()
+    assert p._append_log(bad + '/ledger-capture', [(1.0, 's', '-', 'prompt', 0, 'x')]) is False
+elif name == 'rotation-atomic':
+    os.makedirs(d, exist_ok=True)
+    line = '\t'.join(['1.0', 's', '-', 'prompt', '0', 'w' * 200]) + '\n'
+    with io.open(d + '/log.tsv', 'w', encoding='utf-8') as f:
+        f.write(line * 11000)                                  # past 2 MB
+    p._append_log(d, [(2.0, 's', '-', 'prompt', 0, 'last')])
+    got = io.open(d + '/log.tsv', encoding='utf-8').read().splitlines()
+    assert 4000 < len(got) < 7000 and got[-1].endswith('last'), len(got)
+    assert not [f for f in os.listdir(d) if f != 'log.tsv'], os.listdir(d)
+PYEOF
+RV() { PYTHONDONTWRITEBYTECODE=1 python3 "$WORK/rv.py" "$SKILL" "$CR" "$1"; }
+check "capture review: a resumed session drops its stale audit and told marks"   "RV resumed"
+check "capture review: an audited session that did not resume keeps them"        "RV audited-stays"
+check "capture review: the tidy's samples skip a transcript over the size cap"   "RV sampler-size"
+check "capture review: an uncountable message still shows the session as active" "RV seen-activity"
+check "capture review: uncountable messages advance the nudge gap"               "RV seen-gap"
+check "capture review: the audit limit counts only sessions it can read"         "RV limit-usable"
+check "capture review: an infinite or NaN setting falls back to the default"     "RV infinite-setting"
+check "capture review: a failed log write is reported, a good one is too"        "RV append-result"
+check "capture review: rotation keeps the newest half and leaves no temp file"   "RV rotation-atomic"
+# the hook: a log that cannot be written must not leave a nudge text behind; an approval is logged as activity
+rm -rf "$CR/.git/ledger-capture"; : > "$CR/.git/ledger-capture"
+OUT="$(python3 -c 'import json; print(json.dumps({"session_id":"w","prompt":"should we go with option a instead of option b for this?","transcript_path":""}))' | ( cd "$CR" && "$CR/.claude/hooks/ledger-capture.sh" ))"
+check "capture review: nudge text is withheld when its marker cannot be saved"  "[ -z \"\$OUT\" ]"
+rm -f "$CR/.git/ledger-capture"
+python3 -c 'import json; print(json.dumps({"session_id":"ap","prompt":"a","transcript_path":""}))' | ( cd "$CR" && "$CR/.claude/hooks/ledger-capture.sh" ) >/dev/null
+check "capture review: the hook logs a bare approval as activity, not as a counted message" "[ \"\$(awk -F'\\t' '\$2==\"ap\" && \$4==\"seen\"{n++} END{print n+0}' '$CR/.git/ledger-capture/log.tsv')\" = 1 ] && ! grep -q 'ap.*prompt' '$CR/.git/ledger-capture/log.tsv'"
+# changing CAPTURE_MIN starts a new report window, like changing CAPTURE does
+SINCE() { PYTHONDONTWRITEBYTECODE=1 python3 -c "import sys; sys.path.insert(0,'$SKILL/templates/hooks'); import _ledger_parse as p; print(int(p._capture_since('$CR')))"; }
+git -C "$CR" add -A; GIT_COMMITTER_DATE="1700000000 +0000" commit "$CR" "chore: capture on
+Ledger: none — test setting change"
+check "capture review: committing CAPTURE= sets the report window start"          "[ \"\$(SINCE)\" = 1700000000 ]"
+printf 'CAPTURE_MIN=3\n' >> "$CR/.claude/ledger.conf"; git -C "$CR" add -A
+GIT_COMMITTER_DATE="1800000000 +0000" commit "$CR" "chore: raise the capture threshold
+Ledger: none — test setting change"
+check "capture review: a CAPTURE_MIN change moves the report window start"         "[ \"\$(SINCE)\" = 1800000000 ]"
 
 # ---------------------------------------------------------------------------
 echo "14. the user-level session hook"

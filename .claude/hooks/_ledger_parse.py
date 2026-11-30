@@ -1838,9 +1838,11 @@ def _log_recall(root, rows):
 
 
 def _append_log(d, rows):
-    """Append TSV rows to <d>/log.tsv, keeping the newest half once it passes 2 MB. Never raises."""
+    """Append TSV rows to <d>/log.tsv, keeping the newest half once it passes 2 MB (written beside
+    it and swapped in, so an interrupted rotation never leaves half a log). Never raises.
+    -> True when the rows were written (or there was nothing to write), False when they were not."""
     if not d or not rows:
-        return
+        return True
     try:
         os.makedirs(d, exist_ok=True)
         path = os.path.join(d, 'log.tsv')
@@ -1848,9 +1850,19 @@ def _append_log(d, rows):
             f.write(''.join('\t'.join(str(c) for c in r) + '\n' for r in rows))
         if os.path.getsize(path) > 2_000_000:          # keep the newest half
             lines = io.open(path, encoding='utf-8').read().splitlines(True)
-            io.open(path, 'w', encoding='utf-8', newline='\n').writelines(lines[len(lines) // 2:])
+            tmp = path + '.tmp'
+            try:
+                with io.open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+                    f.writelines(lines[len(lines) // 2:])
+                os.replace(tmp, path)
+            except OSError:
+                try:
+                    os.remove(tmp)
+                except OSError:
+                    pass
+        return True
     except OSError:
-        pass
+        return False
 
 
 def cmd_recall_hook(argv):
@@ -2097,7 +2109,7 @@ def capture_settings(root):
     def num(key, default):
         try:
             return int(float(_conf(root, key).strip('"\'') or default))
-        except ValueError:
+        except (ValueError, OverflowError):        # not a number, or infinite
             return default
     mode = _conf(root, 'CAPTURE').strip('"\'').lower()
     return (mode if mode in CAPTURE_MODES else 'measure',
@@ -2165,7 +2177,7 @@ def _capture_nudge_due(root, session, gap):
     for c in reversed(_capture_rows(root, session)):
         if c[3] == 'nudge':
             return since >= gap
-        if c[3] == 'prompt':
+        if c[3] in ('prompt', 'seen'):
             since += 1
     return True
 
@@ -2189,8 +2201,9 @@ def capture_covered(root, start, end):
 
 
 def _capture_since(root):
-    """When CAPTURE= last changed in ledger.conf (epoch), or 0: older rows were gathered under another mode."""
-    t = _git(root, 'log', '-1', '--format=%ct', '-G', '^CAPTURE=', '--', '.claude/ledger.conf').strip()
+    """When CAPTURE= or CAPTURE_MIN= last changed in ledger.conf (epoch), or 0: older rows were
+    gathered under another mode or another threshold."""
+    t = _git(root, 'log', '-1', '--format=%ct', '-G', '^CAPTURE(_MIN)?=', '--', '.claude/ledger.conf').strip()
     return float(t) if t.isdigit() else 0.0
 
 
@@ -2223,8 +2236,11 @@ def capture_sessions(root):
         if c[2] and c[2] != '-':
             s['transcript'] = c[2]
         kind = c[3]
-        if kind == 'prompt':
-            s['prompts'] += 1
+        if kind == 'prompt' or kind == 'seen':
+            if kind == 'prompt':
+                s['prompts'] += 1
+            if s['audit'] is not None:             # the session was resumed after its audit: audit it again
+                s['audit'], s['told'] = None, False
             s['first'] = min(s['first'], ts)
             s['last'] = max(s['last'], ts)
         elif kind == 'hit':
@@ -2287,17 +2303,21 @@ def capture_audit(root, now=None, limit=None, max_bytes=5_000_000):
     and have not been audited, newest first, looking at no more than `limit` of them. Each gets one
     `audit` row: decision-like turns, accepted proposals, and whether a record commit landed between
     the session's start and its end. A session whose transcript is missing, unreadable, empty or
-    over `max_bytes` is skipped, never an error. -> how many were audited."""
+    over `max_bytes` is skipped, never an error, and does not use up a slot of `limit`. -> how many
+    were audited."""
     now = datetime.datetime.now().timestamp() if now is None else now
     sessions = capture_sessions(root)
+    def usable(s):                  # a transcript that exists and is small enough to read
+        try:
+            return bool(s['transcript']) and os.path.getsize(s['transcript']) <= max_bytes
+        except OSError:
+            return False
     todo = sorted(((s['last'], sid) for sid, s in sessions.items()
-                   if s['audit'] is None and s['last'] + CAPTURE_GRACE < now), reverse=True)
+                   if s['audit'] is None and s['last'] + CAPTURE_GRACE < now and usable(s)), reverse=True)
     rows = []
     for _, sid in todo[:limit]:
         s = sessions[sid]
         try:
-            if not s['transcript'] or os.path.getsize(s['transcript']) > max_bytes:
-                continue
             turns = _transcript_turns(s['transcript'])
         except OSError:
             continue
@@ -2329,6 +2349,11 @@ def _capture_samples(sessions, n_hits=5, n_pairs=3):
     hits, pairs = [], []
     for s in sorted(sessions.values(), key=lambda v: v['last'], reverse=True):
         if not s['transcript'] or (len(hits) >= n_hits and len(pairs) >= n_pairs):
+            continue
+        try:
+            if os.path.getsize(s['transcript']) > CAPTURE_TIDY_MAX_BYTES:     # the audit skipped it too
+                continue
+        except OSError:
             continue
         turns = _transcript_turns(s['transcript'])
         humans = [(t, x) for t, r, x in turns if r == 'human']
@@ -2423,7 +2448,9 @@ def capture_digest_note(root):
     n = like + accepted
     if not n or covered or s['told']:
         return ''
-    _append_log(capture_dir(root), [(round(datetime.datetime.now().timestamp(), 1), sid, s['transcript'], 'told', 0, '')])
+    if not _append_log(capture_dir(root), [(round(datetime.datetime.now().timestamp(), 1), sid,
+                                             s['transcript'], 'told', 0, '')]):
+        return ''                    # no marker saved, so every session start would say it again
     return f"Last session: {n} decision-like exchange{'' if n == 1 else 's'}, no record commit \u2014 ask whether to record them."
 
 
@@ -2450,11 +2477,13 @@ def cmd_capture_hook(argv):
         return ''
     mode, min_score, gap = capture_settings(root)
     ledger = _ledger_path(root)
-    if mode == 'off' or not isinstance(prompt, str) or not capture_countable(prompt) \
-            or not ledger or not os.path.exists(ledger):
+    if mode == 'off' or not isinstance(prompt, str) or not ledger or not os.path.exists(ledger):
+        return ''
+    now = round(datetime.datetime.now().timestamp(), 1)
+    if not capture_countable(prompt):       # a slash command, a bare "a": not scored, but the session is alive
+        _append_log(capture_dir(root), [(now, session, tr, 'seen', 0, f'words={len(prompt.split())}')])
         return ''
     score, cues = capture_score(prompt)
-    now = round(datetime.datetime.now().timestamp(), 1)
     rows = [(now, session, tr, 'prompt', score, f'words={len(prompt.split())}')]
     text = ''
     if score >= min_score:
@@ -2463,7 +2492,8 @@ def cmd_capture_hook(argv):
                 and not capture_covered(root, _capture_first(root, session, now), now):
             rows.append((now, session, tr, 'nudge', score, ''))
             text = CAPTURE_NUDGE
-    _append_log(capture_dir(root), rows)
+    if not _append_log(capture_dir(root), rows):
+        return ''                          # the nudge would be repeated on every message: stay silent
     if not text:
         return ''
     return json.dumps({"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
